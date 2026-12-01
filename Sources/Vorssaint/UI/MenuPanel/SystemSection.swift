@@ -47,6 +47,7 @@ struct SystemSection: View {
     @AppStorage(DefaultsKey.monitorSysAlerts) private var sysAlerts = true
     @AppStorage(DefaultsKey.monitorSysUptime) private var sysUptime = true
     @AppStorage(DefaultsKey.monitorSysConnectedDevices) private var sysConnectedDevices = true
+    @AppStorage(DefaultsKey.monitorSysAIUsage) private var sysAIUsage = true
     @AppStorage(DefaultsKey.panelSystemOrder) private var systemOrderRaw = ""
     @State private var draggingBlock: Block?
 
@@ -91,7 +92,7 @@ struct SystemSection: View {
 
     /// Card subsections, in order, filtered by the per-item toggles (and whether a
     /// battery exists). Drives divider interleaving so only rendered blocks get one.
-    private enum Block: String, PanelOrderItem { case temps, usage, memory, alerts, uptime, connectedDevices }
+    private enum Block: String, PanelOrderItem { case temps, usage, memory, aiUsage, alerts, uptime, connectedDevices }
 
     // Hub availability per metric family: an unavailable metric leaves the
     // card entirely, including the edit-mode hidden rows.
@@ -115,6 +116,8 @@ struct SystemSection: View {
         switch block {
         case .temps, .usage: return cpuAvailable || gpuAvailable
         case .memory: return memoryAvailable
+        case .aiUsage:
+            return AppFeature.notchAgents.isAvailable || MenuBarMetric.enabled(in: .standard).contains(.aiUsage)
         case .connectedDevices: return AppFeature.connectedDevices.isAvailable
         case .alerts, .uptime: return true
         }
@@ -140,6 +143,7 @@ struct SystemSection: View {
         case .temps: return sysTemps
         case .usage: return usageVisible
         case .memory: return sysMemory
+        case .aiUsage: return sysAIUsage
         case .alerts: return sysAlerts
         case .uptime: return sysUptime
         case .connectedDevices: return sysConnectedDevices
@@ -154,6 +158,7 @@ struct SystemSection: View {
         sysCPUCores = true
         sysGPU = true
         sysMemory = true
+        sysAIUsage = true
         sysAlerts = true
         sysUptime = true
         sysConnectedDevices = true
@@ -165,6 +170,7 @@ struct SystemSection: View {
         case .temps: temperatureGrid(editing: editing)
         case .usage: usageRows(editing: editing)
         case .memory: memoryRows(editing: editing)
+        case .aiUsage: AgentUsageDetailView()
         case .alerts: alertRows(editing: editing)
         case .uptime: uptimeRow(editing: editing)
         case .connectedDevices: connectedDevicesRow(editing: editing)

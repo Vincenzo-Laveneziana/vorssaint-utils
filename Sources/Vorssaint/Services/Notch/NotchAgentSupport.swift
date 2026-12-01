@@ -140,12 +140,12 @@ enum NotchAgentSupport {
         chosenLimit(limits, focus: focus, now: now) ?? AgentLimitSupport.binding(limits, now: now)
     }
 
-    /// The plan-wide window of the chosen kind; nil for the most used one or
-    /// while the account reports no such window.
+    /// The plan-wide window of the chosen kind. The automatic choice prefers
+    /// the daily session allowance, including when its used value is zero.
     private static func chosenLimit(_ limits: AgentLimits?, focus: NotchAgentLimitFocus, now: Date) -> AgentLimitWindow? {
         let kind: AgentLimitWindow.Kind
         switch focus {
-        case .mostUsed: return nil
+        case .mostUsed: kind = .session
         case .session: kind = .session
         case .weekly: kind = .weekly
         }

@@ -62,8 +62,30 @@ enum AgentChatProvider: String, CaseIterable, Identifiable, Codable, Sendable {
                   item["type"] as? String == "agent_message" else { return nil }
             return item["text"] as? String
         }
-        if !replies.isEmpty { return replies.joined(separator: "\n") }
-        return output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return replies.joined(separator: "\n")
+    }
+
+    func failure(from output: String) -> String? {
+        let clean = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        guard self == .codex else { return clean }
+
+        for line in output.split(whereSeparator: { $0.isNewline }) {
+            guard let data = String(line).data(using: .utf8),
+                  let event = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            let type = event["type"] as? String
+            guard type == "turn.failed" || type == "error" else { continue }
+            if let error = event["error"] as? [String: Any],
+               let message = error["message"] as? String,
+               !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return message.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let message = event["message"] as? String,
+               !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return message.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return nil
     }
 }
 
@@ -73,6 +95,35 @@ struct AgentChatMessage: Identifiable, Codable, Equatable, Sendable {
     let role: Role
     let text: String
     let date: Date
+    var imagePaths: [String] = []
+
+    private enum CodingKeys: String, CodingKey { case id, role, text, date, imagePaths }
+
+    init(id: UUID = UUID(), role: Role, text: String, date: Date, imagePaths: [String] = []) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.date = date
+        self.imagePaths = imagePaths
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        role = try values.decode(Role.self, forKey: .role)
+        text = try values.decode(String.self, forKey: .text)
+        date = try values.decode(Date.self, forKey: .date)
+        imagePaths = try values.decodeIfPresent([String].self, forKey: .imagePaths) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(id, forKey: .id)
+        try values.encode(role, forKey: .role)
+        try values.encode(text, forKey: .text)
+        try values.encode(date, forKey: .date)
+        try values.encode(imagePaths, forKey: .imagePaths)
+    }
 }
 
 struct AgentChatThread: Identifiable, Codable, Equatable, Sendable {
@@ -103,6 +154,7 @@ final class AgentChatService: ObservableObject {
     @Published private(set) var isResponding = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var availableProviders: [AgentChatProvider] = []
+    @Published private(set) var availableCodexModels: [String] = []
     @Published private(set) var isRefreshingProviders = false
     @Published var draft = ""
     @Published var provider: AgentChatProvider = .codex {
@@ -134,6 +186,10 @@ final class AgentChatService: ObservableObject {
     func setModel(_ model: String, for provider: AgentChatProvider) {
         modelPreferences[provider] = model
         UserDefaults.standard.set(model, forKey: Self.modelDefaultsKey(for: provider))
+    }
+
+    func modelChoices(for provider: AgentChatProvider) -> [String] {
+        provider == .codex ? availableCodexModels : provider.suggestedModels
     }
 
     var selectedThread: AgentChatThread? {
@@ -201,26 +257,29 @@ final class AgentChatService: ObservableObject {
         saveThreads()
     }
 
-    func sendDraft() {
+    @discardableResult
+    func sendDraft(imagePaths: [String] = []) -> Bool {
         let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, !isResponding else { return }
+        guard (!prompt.isEmpty || !imagePaths.isEmpty), !isResponding else { return false }
         guard availableProviders.contains(provider) else {
             errorMessage = L10n.shared.language == .it
                 ? "Installa e configura Codex CLI o Claude Code per iniziare."
                 : "Install and sign in to Codex CLI or Claude Code to get started."
-            return
+            return false
         }
         if selectedThread == nil { newThread() }
-        guard let id = selectedThreadID, let index = threads.firstIndex(where: { $0.id == id }) else { return }
+        guard let id = selectedThreadID, let index = threads.firstIndex(where: { $0.id == id }) else { return false }
 
         draft = ""
         errorMessage = nil
         threads[index].provider = provider
-        threads[index].messages.append(AgentChatMessage(role: .user, text: prompt, date: Date()))
+        threads[index].messages.append(AgentChatMessage(role: .user, text: prompt, date: Date(), imagePaths: imagePaths))
         if threads[index].messages.count > 120 {
             threads[index].messages = Array(threads[index].messages.suffix(120))
         }
-        if threads[index].messages.count == 1 { threads[index].title = Self.threadTitle(prompt) }
+        if threads[index].messages.count == 1 {
+            threads[index].title = prompt.isEmpty ? (L10n.shared.language == .it ? "Immagine" : "Image") : Self.threadTitle(prompt)
+        }
         threads[index].modifiedAt = Date()
         let transcript = Array(threads[index].messages.suffix(maximumHistoryMessages))
         saveThreads()
@@ -244,8 +303,13 @@ final class AgentChatService: ObservableObject {
             if let executable {
                 let env = AgentCodexServer.environment(for: executable, searchPath: loginPath)
                 let promptText = Self.prompt(for: transcript)
+                var arguments = selectedProvider.arguments(model: selectedModel)
+                let imagePaths = Array(Set(transcript.flatMap(\.imagePaths)))
+                if selectedProvider == .codex, !imagePaths.isEmpty {
+                    arguments += ["--image", imagePaths.joined(separator: ",")]
+                }
                 let process = BoundedProcessRunner.run(executable.path,
-                                                      selectedProvider.arguments(model: selectedModel),
+                                                      arguments,
                                                       timeout: 240,
                                                       maxOutputBytes: 2 * 1024 * 1024,
                                                       environment: env,
@@ -291,6 +355,7 @@ final class AgentChatService: ObservableObject {
                 }
             }
         }
+        return true
     }
 
     func cancelResponse() {
@@ -307,7 +372,7 @@ final class AgentChatService: ObservableObject {
         draft = last.text
         threads[index].messages.removeLast()
         saveThreads()
-        sendDraft()
+        _ = sendDraft(imagePaths: last.imagePaths)
     }
 
     func refreshProviders() {
@@ -322,9 +387,18 @@ final class AgentChatService: ObservableObject {
             let found = AgentChatProvider.allCases.filter {
                 $0.executable(home: home, searchPath: searchPath, apps: codexApps) != nil
             }
+            let codexModels: [String]
+            if found.contains(.codex),
+               let executable = AgentChatProvider.codex.executable(home: home, searchPath: searchPath, apps: codexApps) {
+                let environment = AgentCodexServer.environment(for: executable, searchPath: searchPath)
+                codexModels = AgentCodexServer.models(executable, environment: environment)
+            } else {
+                codexModels = []
+            }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.availableProviders = found
+                self.availableCodexModels = codexModels
                 self.isRefreshingProviders = false
             }
         }
@@ -352,7 +426,8 @@ final class AgentChatService: ObservableObject {
 
     nonisolated private static func prompt(for messages: [AgentChatMessage]) -> String {
         let transcript = messages.map { message in
-            "\(message.role == .user ? "User" : "Assistant"): \(message.text)"
+            let images = message.imagePaths.map { "[Attached image: \($0)]" }.joined(separator: "\n")
+            return "\(message.role == .user ? "User" : "Assistant"): \(message.text)\(images.isEmpty ? "" : "\n\(images)")"
         }.joined(separator: "\n\n")
         let bounded = String(transcript.suffix(120_000))
         let prefix = transcript.count > bounded.count ? "[Earlier conversation omitted.]\n\n" : ""
@@ -367,8 +442,11 @@ final class AgentChatService: ObservableObject {
     nonisolated private static func cliError(_ output: String,
                                             provider: AgentChatProvider,
                                             isItalian: Bool) -> String {
+        if let failure = provider.failure(from: output) {
+            return String(failure.suffix(800))
+        }
         let clean = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if clean.isEmpty {
+        if clean.isEmpty || provider == .codex {
             return isItalian
                 ? "\(provider.title) non è riuscito a completare la richiesta. Verifica l’accesso nel CLI."
                 : "\(provider.title) could not complete the request. Check its CLI sign-in."
@@ -383,9 +461,29 @@ struct AgentChatView: View {
     @ObservedObject private var l10n = L10n.shared
     @FocusState private var composerFocused: Bool
     @State private var isCustomModelEditorPresented = false
+    @State private var pastedImages: [(id: UUID, url: URL, image: NSImage)] = []
 
     private func text(_ italian: String, _ english: String) -> String {
         l10n.language == .it ? italian : english
+    }
+
+    private func submitDraft() {
+        if service.sendDraft(imagePaths: pastedImages.map { $0.url.path }) {
+            pastedImages.removeAll()
+        }
+    }
+
+    private func addPastedImages(_ images: [NSImage]) {
+        guard let root = PrivateFileStore.containerURL?.appending(path: "AgentChatImages"),
+              PrivateFileStore.createDirectory(at: root) else { return }
+        for image in images {
+            guard let data = image.tiffRepresentation,
+                  let bitmap = NSBitmapImageRep(data: data),
+                  let png = bitmap.representation(using: .png, properties: [:]) else { continue }
+            let url = root.appending(path: "\(UUID().uuidString).png")
+            guard PrivateFileStore.write(png, to: url) else { continue }
+            pastedImages.append((UUID(), url, image))
+        }
     }
 
     var body: some View {
@@ -472,7 +570,7 @@ struct AgentChatView: View {
                             service.setModel("", for: service.provider)
                         }
                         Divider()
-                        ForEach(service.provider.suggestedModels, id: \.self) { model in
+                        ForEach(service.modelChoices(for: service.provider), id: \.self) { model in
                             Button(model) { service.setModel(model, for: service.provider) }
                         }
                         Divider()
@@ -554,21 +652,38 @@ struct AgentChatView: View {
                 .padding(.horizontal, 18).padding(.bottom, 8)
             }
             HStack(alignment: .bottom, spacing: 10) {
-                TextField(text("Scrivi un messaggio…", "Write a message…"),
-                          text: $service.draft,
-                          axis: .vertical)
-                    .font(.body)
-                    .lineLimit(1...4)
-                    .focused($composerFocused)
-                    .textFieldStyle(.plain)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 9)
-                    .onKeyPress { press in
-                        guard press.key == .return, press.modifiers.contains(.command) else { return .ignored }
-                        service.sendDraft()
-                        return .handled
+                if !pastedImages.isEmpty {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 6) {
+                            ForEach(pastedImages, id: \.id) { item in
+                                ZStack(alignment: .topTrailing) {
+                                    Image(nsImage: item.image).resizable().scaledToFit()
+                                        .frame(width: 56, height: 44)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    Button { pastedImages.removeAll { $0.id == item.id } } label: {
+                                        Image(systemName: "xmark.circle.fill").foregroundStyle(.white, .black.opacity(0.65))
+                                    }.buttonStyle(.plain).offset(x: 5, y: -5)
+                                }
+                            }
+                        }
+                    }.frame(maxWidth: 150)
+                }
+                ZStack(alignment: .topLeading) {
+                    AgentChatComposer(text: $service.draft, onPasteImages: addPastedImages, onSubmit: submitDraft)
+                    if service.draft.isEmpty {
+                        Text(text("Scrivi un messaggio…", "Write a message…"))
+                            .font(.body).foregroundStyle(.secondary)
+                            .padding(.horizontal, 8).padding(.vertical, 9)
+                            .allowsHitTesting(false)
                     }
-                Button { service.sendDraft() } label: {
+                }
+                .frame(minHeight: 38, maxHeight: 88)
+                .focused($composerFocused)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 9)
+                Button {
+                    submitDraft()
+                } label: {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(.white)
@@ -576,7 +691,7 @@ struct AgentChatView: View {
                         .background(Color.accentColor, in: Circle())
                 }
                 .buttonStyle(.plain)
-                .disabled(service.isResponding || service.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(service.isResponding || (service.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pastedImages.isEmpty))
                 .help(text("Invia (⌘Invio)", "Send (⌘Return)"))
             }
             .padding(8)
@@ -596,6 +711,16 @@ struct AgentChatView: View {
         return VStack(alignment: .leading, spacing: 5) {
             Text(message.role == .user ? text("Tu", "You") : "AI")
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            if !message.imagePaths.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(message.imagePaths, id: \.self) { path in
+                        if let image = NSImage(contentsOfFile: path) {
+                            Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: 180, maxHeight: 120)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                }
+            }
             Text(formatted)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -603,5 +728,94 @@ struct AgentChatView: View {
                 .background(message.role == .user ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.08))
                 .clipShape(RoundedRectangle(cornerRadius: 12))
         }
+    }
+}
+
+private struct AgentChatComposer: NSViewRepresentable {
+    @Binding var text: String
+    let onPasteImages: ([NSImage]) -> Void
+    let onSubmit: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = false
+        scrollView.borderType = .noBorder
+        let textView = PasteAwareChatTextView()
+        textView.delegate = context.coordinator
+        textView.onPasteImages = onPasteImages
+        textView.onSubmit = onSubmit
+        textView.font = .systemFont(ofSize: NSFont.systemFontSize)
+        textView.isRichText = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.drawsBackground = false
+        textView.textContainerInset = NSSize(width: 8, height: 9)
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        textView.string = text
+        scrollView.documentView = textView
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = scrollView.documentView as? PasteAwareChatTextView else { return }
+        textView.onPasteImages = onPasteImages
+        textView.onSubmit = onSubmit
+        if textView.string != text { textView.string = text }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: AgentChatComposer
+        init(_ parent: AgentChatComposer) { self.parent = parent }
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            parent.text = textView.string
+        }
+    }
+}
+
+private final class PasteAwareChatTextView: NSTextView {
+    var onPasteImages: (([NSImage]) -> Void)?
+    var onSubmit: (() -> Void)?
+
+    override func paste(_ sender: Any?) {
+        let pasteboard = NSPasteboard.general
+        var images: [NSImage] = []
+        for type in [NSPasteboard.PasteboardType.png, .tiff] {
+            if let data = pasteboard.data(forType: type), let image = NSImage(data: data) {
+                images.append(image)
+                break
+            }
+        }
+        if images.isEmpty {
+            let objects = pasteboard.readObjects(forClasses: [NSImage.self, NSURL.self], options: nil) ?? []
+            images = objects.compactMap { object in
+                if let image = object as? NSImage { return image }
+                if let url = object as? URL { return NSImage(contentsOf: url) }
+                return nil
+            }
+        }
+        if !images.isEmpty {
+            onPasteImages?(images)
+            return
+        }
+        super.paste(sender)
+    }
+
+    override func doCommand(by selector: Selector) {
+        if selector == #selector(NSResponder.insertNewline(_:)),
+           NSApp.currentEvent?.modifierFlags.contains(.command) == true {
+            onSubmit?()
+            return
+        }
+        super.doCommand(by: selector)
     }
 }

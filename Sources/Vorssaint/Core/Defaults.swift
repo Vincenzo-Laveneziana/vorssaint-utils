@@ -490,6 +490,7 @@ enum DefaultsKey {
     static let monitorSysAlerts = "monitorSysAlerts"
     static let monitorSysUptime = "monitorSysUptime"
     static let monitorSysConnectedDevices = "monitorSysConnectedDevices"
+    static let monitorSysAIUsage = "monitorSysAIUsage"
     static let monitorNetSpeed = "monitorNetSpeed"
     static let monitorNetApps = "monitorNetApps"
     static let monitorNetTotals = "monitorNetTotals"
@@ -1778,6 +1779,7 @@ enum Defaults {
         DefaultsKey.monitorSysAlerts: true,
         DefaultsKey.monitorSysUptime: true,
         DefaultsKey.monitorSysConnectedDevices: true,
+        DefaultsKey.monitorSysAIUsage: true,
         DefaultsKey.monitorNetSpeed: true,
         DefaultsKey.monitorNetApps: true,
         DefaultsKey.monitorNetTotals: true,

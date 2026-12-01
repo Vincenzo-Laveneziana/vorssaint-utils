@@ -191,7 +191,7 @@ struct MenuPanelView: View {
             .frame(height: 38)
             OverlayScrollView(measuredHeight: $navigableContentHeight) {
                 Group {
-                    if let selectedMetric { MetricDetailView(kind: selectedMetric) }
+                    if let selectedMetric { metricDetail(for: selectedMetric) }
                     else { section(for: activeSection, collapsible: false) }
                 }
                 .frame(width: size.width)
@@ -235,7 +235,7 @@ struct MenuPanelView: View {
             if let selectedMetric {
                 metricNavigationHeader(selectedMetric)
                 OverlayScrollView(measuredHeight: $metricContentHeight) {
-                    MetricDetailView(kind: selectedMetric)
+                    metricDetail(for: selectedMetric)
                         .frame(width: 308)
                 }
                 .frame(width: 308, height: metricScrollHeight)
@@ -314,8 +314,14 @@ struct MenuPanelView: View {
         case .network: return 330
         case .disk: return 360
         case .battery, .power: return 360
-        case .fan, .connectedDevices: return 240
+        case .fan, .connectedDevices, .aiUsage: return 300
         }
+    }
+
+    @ViewBuilder
+    private func metricDetail(for kind: MetricDetailKind) -> some View {
+        if kind == .aiUsage { AgentUsageDetailView() }
+        else { MetricDetailView(kind: kind) }
     }
 
     /// Renders the section for an id, honoring its "show in panel" toggle. Each

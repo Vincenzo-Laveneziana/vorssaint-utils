@@ -139,7 +139,7 @@ private struct QuickActionEditor: View {
                 Menu {
                     Button(text("Modello predefinito", "Provider default")) { action.model = "" }
                     Divider()
-                    ForEach(action.provider.suggestedModels, id: \.self) { model in
+                    ForEach(agents.modelChoices(for: action.provider), id: \.self) { model in
                         Button(model) { action.model = model }
                     }
                 } label: {

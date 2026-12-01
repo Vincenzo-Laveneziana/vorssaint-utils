@@ -128,16 +128,25 @@ final class QuickActionsService: ObservableObject {
             return
         }
         let pid = target.processIdentifier
+        let isTeams = target.bundleIdentifier == "com.microsoft.teams" || target.bundleIdentifier == "com.microsoft.teams2"
         QuickToolHUD.showProgress(message: message("Leggo la selezione…", "Reading selection…"))
         DispatchQueue.global(qos: .userInitiated).async {
             let selection = SelectedTextReader.read(processID: pid)
             DispatchQueue.main.async {
-                guard let selection, !selection.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                if let selection, !selection.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.run(action, selection: selection.text, targetPID: pid,
+                             mayReplace: !selection.fromTextMarkers)
+                } else if isTeams {
+                    SelectedTextReader.copySelectionFromTeams(processID: pid) { text in
+                        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            QuickToolHUD.show(icon: "text.cursor", message: self.message("Nessun testo selezionato", "No text is selected"))
+                            return
+                        }
+                        self.run(action, selection: text, targetPID: pid, mayReplace: true)
+                    }
+                } else {
                     QuickToolHUD.show(icon: "text.cursor", message: self.message("Nessun testo selezionato", "No text is selected"))
-                    return
                 }
-                self.run(action, selection: selection.text, targetPID: pid,
-                         mayReplace: !selection.fromTextMarkers)
             }
         }
     }
@@ -181,10 +190,11 @@ final class QuickActionsService: ObservableObject {
                     cancellation: cancellation,
                     currentDirectoryURL: URL(fileURLWithPath: "/", isDirectory: true),
                     standardInputData: Data(prompt.utf8))
-                let answer = provider.reply(from: String(decoding: process.output, as: UTF8.self))
+                let output = String(decoding: process.output, as: UTF8.self)
+                let answer = provider.reply(from: output)
                 if cancellation.isCancelled { result = (nil, nil) }
                 else if process.timedOut { result = (nil, "The request timed out.") }
-                else if process.status != 0 { result = (nil, answer.isEmpty ? "The provider returned an error." : answer) }
+                else if process.status != 0 { result = (nil, provider.failure(from: output) ?? "The provider returned an error.") }
                 else { result = answer.isEmpty ? (nil, "The provider returned an empty result.") : (answer, nil) }
             } else {
                 result = (nil, "\(provider.executableName) was not found or is not installed.")
@@ -208,28 +218,40 @@ final class QuickActionsService: ObservableObject {
     }
 
     private func replace(_ original: String, with result: String, targetPID: pid_t) {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else {
-            showPreview(action: nil, original: original, result: result, targetPID: targetPID, mayReplace: true,
-                        note: message("L’app di destinazione è cambiata. Rivedi il testo prima di sostituirlo.", "The target app changed. Review the text before replacing it."))
+        guard let app = NSRunningApplication(processIdentifier: targetPID), !app.isTerminated else {
+            QuickToolHUD.show(icon: "exclamationmark.triangle",
+                              message: message("L’app di destinazione non è disponibile", "The target app is unavailable"))
             return
         }
-        verifySelection(original, targetPID: targetPID) { matches in
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID, matches else {
-                self.showPreview(action: nil, original: original, result: result, targetPID: targetPID,
-                                 mayReplace: false,
-                                 note: self.message("La selezione è cambiata; il testo non è stato sostituito.", "The selection changed; the text was not replaced."))
+        // Quick Actions can run from Vorssaint's command bar, which makes
+        // Vorssaint frontmost while the provider works. Return to the original
+        // app before checking and replacing its still-selected text.
+        app.activate(options: [])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else {
+                QuickToolHUD.show(icon: "exclamationmark.triangle",
+                                  message: self.message("Non riesco a tornare all’app selezionata", "Could not return to the selected app"))
                 return
             }
-            guard TransientPaste.shared.paste(
-                result,
-                didPostShortcut: {
-                    QuickToolHUD.show(icon: "sparkles", message: self.message("Testo sostituito", "Text replaced"))
-                },
-                didFail: {
-                    QuickToolHUD.show(icon: "exclamationmark.triangle", message: self.message("Incollamento non riuscito", "Paste failed"))
-                }) else {
-                self.showPreview(action: nil, original: original, result: result, targetPID: targetPID, mayReplace: false)
-                return
+            self.verifySelection(original, targetPID: targetPID) { matches in
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID,
+                      matches else {
+                    QuickToolHUD.show(icon: "exclamationmark.triangle",
+                                      message: self.message("La selezione è cambiata; il testo non è stato sostituito.", "The selection changed; the text was not replaced."))
+                    return
+                }
+                guard TransientPaste.shared.paste(
+                    result,
+                    didPostShortcut: {
+                        QuickToolHUD.show(icon: "sparkles", message: self.message("Testo sostituito", "Text replaced"))
+                    },
+                    didFail: {
+                        QuickToolHUD.show(icon: "exclamationmark.triangle", message: self.message("Incollamento non riuscito", "Paste failed"))
+                    }) else {
+                    QuickToolHUD.show(icon: "exclamationmark.triangle",
+                                      message: self.message("Incollamento non riuscito", "Paste failed"))
+                    return
+                }
             }
         }
     }
@@ -237,7 +259,15 @@ final class QuickActionsService: ObservableObject {
     private func verifySelection(_ original: String, targetPID: pid_t, completion: @escaping (Bool) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let current = SelectedTextReader.read(processID: targetPID)?.text
-            DispatchQueue.main.async { completion(current == original) }
+            DispatchQueue.main.async {
+                if let current {
+                    completion(current == original)
+                } else {
+                    SelectedTextReader.copySelectionFromTeams(processID: targetPID) { copied in
+                        completion(copied == original)
+                    }
+                }
+            }
         }
     }
 

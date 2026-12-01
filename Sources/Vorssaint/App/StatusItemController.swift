@@ -440,6 +440,13 @@ final class StatusItemController {
     @objc private func clicked() {
         if NSApp.currentEvent?.type == .rightMouseUp {
             onRightClick?(statusItem.button)
+        } else if let button = statusItem.button,
+                  !UserDefaults.standard.bool(forKey: DefaultsKey.menuBarSeparateMetrics),
+                  MenuBarMetric.enabled(in: .standard).contains(.aiUsage) {
+            // In the combined layout AppKit exposes one click target for all
+            // metric blocks. Route that target to the AI details whenever the
+            // AI block is part of the group.
+            onMetricClick?(.aiUsage, button)
         } else {
             onLeftClick?()
         }
@@ -508,9 +515,10 @@ final class StatusItemController {
             removeMetricStatusItems(except: Set<String>())
             renderedMetricItemCount = 0
         }
-        if !separateMetrics, !metrics.isEmpty {
+        let inlineMetrics = separateMetrics ? [] : metrics
+        if !inlineMetrics.isEmpty {
             let metricsTitle = MenuBarRenderer.attributed(for: snapshot,
-                                                          metrics: metrics,
+                                                          metrics: inlineMetrics,
                                                           allowStacked: !includesCountdown,
                                                           linePrefix: " ")
             if metricsTitle.length > 0 {

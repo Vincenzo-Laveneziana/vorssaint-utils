@@ -5,13 +5,13 @@ import AppKit
 import SwiftUI
 
 enum MetricDetailKind: String, Equatable, Identifiable {
-    case cpu, gpu, memory, network, disk, battery, power, fan, connectedDevices
+    case cpu, gpu, memory, network, disk, battery, power, fan, connectedDevices, aiUsage
 
     var id: String { rawValue }
 
     var panelSection: PanelSectionID {
         switch self {
-        case .cpu, .gpu, .memory, .connectedDevices:
+        case .cpu, .gpu, .memory, .connectedDevices, .aiUsage:
             return .system
         case .network:
             return .network
@@ -35,6 +35,7 @@ enum MetricDetailKind: String, Equatable, Identifiable {
         case .power: return "powerplug.fill"
         case .fan: return "fanblades"
         case .connectedDevices: return "cable.connector"
+        case .aiUsage: return "sparkles"
         }
     }
 
@@ -64,6 +65,8 @@ enum MetricDetailKind: String, Equatable, Identifiable {
             return SystemMonitorPanelNeeds(fanSpeed: true)
         case .connectedDevices:
             return SystemMonitorPanelNeeds(connectedDevices: true)
+        case .aiUsage:
+            return .none
         }
     }
 
@@ -78,6 +81,7 @@ enum MetricDetailKind: String, Equatable, Identifiable {
         case .power: return s.powerSection
         case .fan: return FeatureStrings.fanControl(L10n.shared.language).menuBarTitle
         case .connectedDevices: return FeatureStrings.connectedDevices(L10n.shared.language).title
+        case .aiUsage: return "AI"
         }
     }
 
@@ -88,7 +92,7 @@ enum MetricDetailKind: String, Equatable, Identifiable {
         case .memory: return .memory
         case .power: return .energy
         case .network: return .network
-        case .disk, .battery, .fan, .connectedDevices: return nil
+        case .disk, .battery, .fan, .connectedDevices, .aiUsage: return nil
         }
     }
 }
@@ -115,7 +119,7 @@ extension MenuBarMetric {
         case .connectedDevices:
             return .connectedDevices
         case .aiUsage:
-            return nil
+            return .aiUsage
         }
     }
 }
@@ -242,6 +246,8 @@ struct MetricDetailView: View {
             historyGraph(monitor.snapshot.systemPowerHistory, color: summaryColor, maxValue: peak,
                          ceilingLabel: MetricFormat.watts(peak))
         case .fan, .connectedDevices:
+            EmptyView()
+        case .aiUsage:
             EmptyView()
         }
     }
@@ -484,6 +490,8 @@ struct MetricDetailView: View {
                     device.vendorName ?? "",
                     symbolName: "cable.connector")
             }
+        case .aiUsage:
+            return []
         }
     }
 
@@ -516,6 +524,8 @@ struct MetricDetailView: View {
             return String(format: strings.rpmFormat, Int(rpm.rounded()))
         case .connectedDevices:
             return "\(snapshot.connectedDevices.count)"
+        case .aiUsage:
+            return "—"
         }
     }
 
@@ -555,6 +565,8 @@ struct MetricDetailView: View {
             let count = snapshot.connectedDevices.count
             let strings = FeatureStrings.connectedDevices(l10n.language)
             return strings.formattedCount(count)
+        case .aiUsage:
+            return ""
         }
     }
 
@@ -572,7 +584,7 @@ struct MetricDetailView: View {
             return PanelMetricColor.green(for: colorScheme)
         case .power:
             return PanelMetricColor.orange(for: colorScheme)
-        case .fan, .connectedDevices:
+        case .fan, .connectedDevices, .aiUsage:
             return PanelMetricColor.cyan(for: colorScheme)
         }
     }

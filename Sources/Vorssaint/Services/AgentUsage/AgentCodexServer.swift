@@ -95,6 +95,34 @@ enum AgentCodexServer {
         return environment
     }
 
+    // MARK: Model catalog
+
+    /// Reads the models available to this Codex installation and account.
+    static func models(_ executable: URL, environment: [String: String]) -> [String] {
+        guard let conversation = AgentCodexConversation(executable, environment: environment,
+                                                        timeout: 20) else { return [] }
+        defer { conversation.end() }
+        guard case .success = conversation.start() else { return [] }
+
+        var cursor: String?
+        var models: [String] = []
+        var pages = 0
+        repeat {
+            var params: [String: Any] = ["includeHidden": false, "limit": 100]
+            if let cursor { params["cursor"] = cursor }
+            guard case let .success(response) = conversation.ask("model/list", params),
+                  let data = response["data"] as? [[String: Any]] else { return [] }
+            models.append(contentsOf: data
+                .filter { ($0["hidden"] as? Bool) != true }
+                .compactMap { $0["model"] as? String })
+            cursor = response["nextCursor"] as? String
+            pages += 1
+        } while cursor != nil && pages < 10
+
+        var seen = Set<String>()
+        return models.filter { seen.insert($0).inserted }
+    }
+
     // MARK: Conversations
 
     /// The account's resets and limits. An account without a plan has no

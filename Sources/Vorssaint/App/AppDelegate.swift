@@ -529,6 +529,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSW
     }
 
     private func showMetricPanel(for metric: MenuBarMetric, anchoredTo button: NSStatusBarButton) {
+        if metric == .aiUsage {
+            MenuPanelFocus.shared.focus(.system)
+            if popoverIsOpen { return }
+            showPopover(anchor: button)
+            return
+        }
         guard let detailKind = metric.detailKind else {
             toggleMainPopover()
             return

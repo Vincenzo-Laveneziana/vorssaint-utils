@@ -82,7 +82,7 @@ enum PanelSectionID: String, CaseIterable, Identifiable, Hashable {
         case .keepAwake: return [.keepAwake]
         case .brightness: return [.brightness]
         case .mixer: return [.mixer, .audioPriority]
-        case .system: return [.monitorCPU, .monitorGPU, .monitorMemory, .connectedDevices]
+        case .system: return [.monitorCPU, .monitorGPU, .monitorMemory, .connectedDevices, .notchAgents]
         case .network: return [.monitorNetwork]
         case .disk: return [.monitorDisk]
         case .power: return [.monitorPower]
@@ -101,7 +101,10 @@ enum PanelSectionID: String, CaseIterable, Identifiable, Hashable {
         }
     }
 
-    var isAvailable: Bool { featureGate.contains(where: \.isAvailable) }
+    var isAvailable: Bool {
+        if self == .system, MenuBarMetric.enabled(in: .standard).contains(.aiUsage) { return true }
+        return featureGate.contains(where: \.isAvailable)
+    }
 }
 
 /// Persisted panel layout: the order the sections appear in and which ones are
